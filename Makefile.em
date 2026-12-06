@@ -1,6 +1,6 @@
 CXX = em++
 PYTHON ?= python3
-LIBS_PATH ?= $(HOME)/emscripten-libs
+LIBS_PATH ?= ./emscripten-libs
 MX_PREFIX ?= $(LIBS_PATH)/mx2
 GLM_INCLUDE ?= /usr/include/glm
 BUILD_DIR ?= build
