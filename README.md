@@ -10,22 +10,22 @@ Start a local HTTP server from this directory using Python 3.
 python -m http.server --bind 127.0.0.1 8000
 ```
 
-Use `python3` if that is your Python 3 command. Open `http://127.0.0.1:8000/TextMap.html` in a browser with WebAssembly and WebGL 2 support. Keep the page and its bundle files together so the browser can load them over HTTP.
+Use `python3` if that is your Python 3 command. Open `http://127.0.0.1:8000/` in a browser with WebAssembly and WebGL 2 support. Keep the page and its bundle files together so the browser can load them over HTTP.
 
 ## Customize the preview
 
 1. Open the app to see sample text, the bundled still image, and the default font.
 2. Choose a UTF-8 text file, a still image or looping video, and an optional TrueType (`.ttf`) or OpenType (`.otf`) font. Video playback is muted and uses the codecs supported by your browser.
 3. Select **Keep text as-is** to preserve the text's order, case, and line breaks, or choose an uppercase-first or lowercase-first shuffle mode.
-4. Set the font size, delay, and canvas dimensions, then select **Apply & restart**. The default canvas is 960 × 720 pixels and the default delay is 50,000 microseconds between groups of characters. Set the delay to `0` for the fastest scroll.
+4. Set the font size, delay, and canvas dimensions. Check **Reverse** to start at the bottom and scroll upward as new lines appear. Select **Apply & restart** to apply the settings. The default canvas is 960 × 720 pixels and the default delay is 50,000 microseconds between groups of characters. Set the delay to `0` for the fastest scroll.
 
 Use **Pause** to freeze both the scroll and the video. **Preview size** and **Fullscreen** control how the canvas is displayed. The canvas dimensions determine the recording resolution.
 
 ## Record an MP4
 
-Set the frame rate and video bitrate, then select **Start recording**. The defaults are 30 FPS and 12 Mbps. Recording starts with a blank canvas and restarts the scroll and any background video from the beginning. When finished, select **Stop recording**, then **Download MP4** to save `text-map.mp4`.
+Set the frame rate and video bitrate, then select **Start recording**. The HTML defaults are 30 FPS and 24 Mbps. Recording starts with a blank canvas and restarts the scroll and any background video from the beginning. The elapsed timer freezes when you select **Stop recording**. Select **Download MP4** to save `text-map.mp4`.
 
-The recording is silent. MP4 export requires a browser that supports `canvas.captureStream()` and MP4 encoding through `MediaRecorder`. The browser controls the actual encoding bitrate and frame rate.
+The recording is silent. On HTTPS or localhost, browsers with compatible H.264 WebCodecs encoding use constant-bitrate mode. Other compatible browsers use MP4 MediaRecorder. The panel shows the encoder target and, when available, the measured average of the finished file. The file average can vary with the encoder and content.
 
 ## Build from source
 
@@ -44,6 +44,8 @@ Adjust the SDK path to match your installation. The app build uses `~/emscripten
 
 ## Deploy
 
-Serve `TextMap.html`, `TextMap.js`, `TextMap.wasm`, `TextMap.data`, and `text-map-ui.js` from the same directory on a static host. Use the prebuilt files here or take all five files from the same source build. Configure the host to serve `.wasm` as `application/wasm`.
+Serve `index.html`, `TextMap.js`, `TextMap.wasm`, `TextMap.data`, `text-map-ui.js`, `mediabunny.mjs`, and `mediabunny-LICENSE.txt` from the same directory on a static host. Use the prebuilt files here or take all files from the same source build. Configure the host to serve `.wasm` as `application/wasm` and `.mjs` as JavaScript.
 
-The build also creates a `TextMap-<version>.html` entry point. Publish it alongside the bundle and share its URL when you need a new entry URL for a host that caches `TextMap.html`.
+The build appends `?=<timestamp>` to asset URLs and creates a `TextMap-<version>.html` entry point. Publish it alongside the bundle and share its URL when you need a new entry URL for a host that caches the main page.
+
+MP4 muxing and bitrate measurement use [Mediabunny 1.26.0](https://www.npmjs.com/package/mediabunny/v/1.26.0), whose source is available in the published package under MPL 2.0.

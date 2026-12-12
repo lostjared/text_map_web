@@ -218,7 +218,7 @@ namespace {
                 throw std::runtime_error("Could not load the default image.");
             }
             default_image.upload(image->w, image->h, GL_RGBA, image->pixels);
-            configure(false, false, 0, 0, false, 0, 24, 50000, 960, 720);
+            configure(false, false, 0, 0, false, 0, 24, 50000, 960, 720, false);
         }
 
         ~TextMap() override {
@@ -227,7 +227,7 @@ namespace {
         }
 
         void configure(bool custom_text, bool custom_font, int image_width, int image_height, bool video,
-                       int mode, int font_size, int delay_us, int width, int height) {
+                       int mode, int font_size, int delay_us, int width, int height, bool reverse) {
             std::u32string input(sample);
             if (custom_text) {
                 const auto text = read_upload<char32_t>("/upload-text");
@@ -275,6 +275,7 @@ namespace {
             delay = Microseconds(delay_us);
             render_width = width;
             render_height = height;
+            reverse_scroll = reverse;
             paused = false;
             restart_text();
         }
@@ -411,12 +412,16 @@ namespace {
             }
 
             const auto row_count = row_starts.size();
-            const auto first_row = row_count - std::min(row_count, static_cast<std::size_t>(rows));
+            const auto visible_rows = std::min(row_count, static_cast<std::size_t>(rows));
+            const auto first_row = row_count - visible_rows;
+            const int start_y = reverse_scroll
+                ? std::max(margin, render_height - margin - static_cast<int>(visible_rows) * atlas.cell_height)
+                : margin;
             row_starts.push_back(visible.size());
             vertices.clear();
             for (auto row = first_row; row < row_count; ++row) {
                 column = 0;
-                const int y = margin + static_cast<int>(row - first_row) * atlas.cell_height;
+                const int y = start_y + static_cast<int>(row - first_row) * atlas.cell_height;
                 for (auto i = row_starts[row]; i < row_starts[row + 1]; ++i) {
                     const auto c = visible[i];
                     if (c == U'\n') {
@@ -462,6 +467,7 @@ namespace {
         bool first_upper = true;
         bool upper = true;
         bool paused = false;
+        bool reverse_scroll = false;
         bool dirty = true;
         int render_width = 960;
         int render_height = 720;
@@ -480,9 +486,9 @@ namespace {
 
 extern "C" {
     EMSCRIPTEN_KEEPALIVE const char *apply_settings(int text, int font, int image_width, int image_height, int video,
-                                                   int mode, int font_size, int delay, int width, int height) {
+                                                   int mode, int font_size, int delay, int width, int height, int reverse) {
         try {
-            app->configure(text, font, image_width, image_height, video, mode, font_size, delay, width, height);
+            app->configure(text, font, image_width, image_height, video, mode, font_size, delay, width, height, reverse != 0);
             return "";
         } catch (const mx::Exception &error) {
             error_message = error.text();

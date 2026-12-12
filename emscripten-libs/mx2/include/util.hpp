@@ -153,7 +153,7 @@ namespace mx {
      * @return Random integer in [min, max].
      */
     int generateRandomInt(int min, int max);
-     /**
+    /**
      * @brief Decompresses zlib-compressed data.
      * * @param data Pointer to the compressed data.
      * @param size_ Size of the compressed data.
@@ -168,7 +168,7 @@ namespace mx {
      * @param destLen Output parameter that will store the compressed size.
      * @return std::unique_ptr<char[]> Pointer to the compressed data buffer.
      */
-    std::unique_ptr<char[]> compressData(const char* data, uLong sourceLen, uLong &destLen);
+    std::unique_ptr<char[]> compressData(const char *data, uLong sourceLen, uLong &destLen);
 
 } // namespace mx
 

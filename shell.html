@@ -82,12 +82,13 @@
                             <input id="record-fps" required type="number" inputmode="numeric" min="1" step="1" value="30" disabled>
                         </label>
                         <label>Video bitrate (Mbps)
-                            <input id="record-bitrate" required type="number" inputmode="numeric" min="1" max="4294" step="1" value="12">
+                            <input id="record-bitrate" required type="number" inputmode="numeric" min="1" max="4294" step="1" value="24" autocomplete="off">
                         </label>
                         <button id="record" class="primary" type="button" disabled>Start recording</button>
                         <a id="download" download="text-map.mp4" hidden>Download MP4</a>
                     </fieldset>
                     <p id="record-status" class="status" role="status" aria-live="polite"></p>
+                    <time id="record-time" class="status" role="timer" aria-label="Recording elapsed time" hidden>00:00:00</time>
                     <p id="record-target" class="status"></p>
                 </div>
             </section>
@@ -106,6 +107,7 @@
                         <input id="font" type="file" accept=".ttf,.otf,font/ttf,font/otf">
                     </label>
                     <label class="checkbox"><input id="as-is" type="checkbox"> Keep text as-is</label>
+                    <label class="checkbox"><input id="reverse" type="checkbox"> Reverse</label>
                     <label>Shuffle mode
                         <select id="mode">
                             <option value="0">Uppercase first</option>

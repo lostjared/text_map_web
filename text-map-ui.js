@@ -1,6 +1,5 @@
 const byId = id => document.getElementById(id);
 const bundleUrl = new URL(document.currentScript.src);
-const bundleVersion = bundleUrl.searchParams.get('v');
 const canvas = byId('canvas');
 const controls = byId('controls');
 const pause = byId('pause');
@@ -8,19 +7,36 @@ const fullscreen = byId('fullscreen');
 const previewSize = byId('preview-size');
 const sourceInput = byId('source');
 const asIs = byId('as-is');
+const reverse = byId('reverse');
 const shuffleMode = byId('mode');
 const recordButton = byId('record');
 const frameRate = byId('record-fps');
 const videoBitrate = byId('record-bitrate');
 const download = byId('download');
-const mp4Type = typeof canvas.captureStream === 'function' && window.MediaRecorder &&
+const recordTime = byId('record-time');
+const canCapture = typeof canvas.captureStream === 'function';
+const mp4Type = canCapture && window.MediaRecorder &&
     ['video/mp4;codecs=avc1', 'video/mp4'].find(type => MediaRecorder.isTypeSupported(type));
+const canUseWebCodecs = canCapture && typeof window.VideoEncoder === 'function' &&
+    typeof window.MediaStreamTrackProcessor === 'function';
+const canRecord = mp4Type || canUseWebCodecs;
 let paused = false;
 let ready = false;
 let applying = false;
 let preparingRecording = false;
 let recording = null;
 let downloadUrl = null;
+let mediaLibrary;
+
+function bundleFile(path) {
+    const url = new URL(path, bundleUrl);
+    url.search = bundleUrl.search;
+    return url.href;
+}
+
+function loadMediaLibrary() {
+    return mediaLibrary ??= import(bundleFile('mediabunny.mjs'));
+}
 
 function showStatus(message, error = false) {
     byId('status').textContent = message;
@@ -50,8 +66,8 @@ function updateControls() {
     shuffleMode.disabled = asIs.checked;
     byId('apply').disabled = preparingRecording || Boolean(recording);
     pause.disabled = preparingRecording || Boolean(recording?.leadIn);
-    recordButton.disabled = recording ? recording.recorder.state === 'inactive' : !ready || applying || preparingRecording || !mp4Type;
-    frameRate.disabled = !ready || applying || preparingRecording || Boolean(recording) || !mp4Type;
+    recordButton.disabled = recording ? recording.stopping || preparingRecording : !ready || applying || preparingRecording || !canRecord;
+    frameRate.disabled = !ready || applying || preparingRecording || Boolean(recording) || !canRecord;
 }
 
 function showRecordStatus(message, error = false) {
@@ -60,11 +76,13 @@ function showRecordStatus(message, error = false) {
     status.toggleAttribute('data-error', error);
 }
 
-function showEncoderTarget(requested, actual) {
+function showEncoderTarget(session, average) {
     const formatMbps = value => (value / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 2 });
-    const target = actual ? `Encoder target ${formatMbps(actual)} Mbps` : '';
-    const requestedLabel = requested === actual ? '' : `Requested ${formatMbps(requested)} Mbps`;
-    byId('record-target').textContent = [`${canvas.width} × ${canvas.height}`, requestedLabel, target]
+    const { width, height, bitrate, encoderTarget, bitrateMode } = session;
+    const target = encoderTarget ? `${bitrateMode} target ${formatMbps(encoderTarget)} Mbps` : '';
+    const requested = bitrate === encoderTarget ? '' : `Requested ${formatMbps(bitrate)} Mbps`;
+    const measured = average > 0 ? `File average ${formatMbps(average)} Mbps` : '';
+    byId('record-target').textContent = [`${width} × ${height}`, requested, target, measured]
         .filter(Boolean).join(' · ');
 }
 
@@ -171,6 +189,7 @@ byId('settings').addEventListener('submit', async event => {
     const image = useVideo ? null : byId('image').files[0];
     const font = byId('font').files[0];
     const mode = asIs.checked ? 2 : Number(shuffleMode.value);
+    const reverseScroll = Boolean(reverse?.checked);
     const options = ['font-size', 'delay', 'width', 'height'].map(id => Number(byId(id).value));
     applying = true;
     updateControls();
@@ -189,7 +208,7 @@ byId('settings').addEventListener('submit', async event => {
         if (video) Module.pendingVideo = await loadVideo(video);
         if (!ready) return;
         const args = [Number(Boolean(text)), Number(Boolean(font)), background.width, background.height,
-            Number(useVideo), mode, ...options];
+            Number(useVideo), mode, ...options, Number(reverseScroll)];
         const error = Module.ccall('apply_settings', 'string', args.map(() => 'number'), args);
         if (error) throw new Error(error);
         const previous = Module.activeVideo;
@@ -218,81 +237,181 @@ byId('settings').addEventListener('submit', async event => {
     }
 });
 
-function stopRecording() {
-    if (!recording || recording.recorder.state === 'inactive') return;
-    recording.recorder.stop();
+function updateRecordingTime(session) {
+    if (!recordTime) return;
+    const seconds = Math.floor((performance.now() - session.startedAt) / 1000);
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor(seconds / 60) % 60;
+    const time = [hours, minutes, seconds % 60].map(part => String(part).padStart(2, '0')).join(':');
+    recordTime.textContent = time;
+}
+
+async function startWebCodecs(session) {
+    if (!canUseWebCodecs) return;
+    const media = await loadMediaLibrary();
+    const { width, height, bitrate } = session;
+    const encoding = { bitrate, bitrateMode: 'constant', latencyMode: 'realtime', contentHint: 'detail' };
+    if (!await media.canEncodeVideo('avc', { width, height, ...encoding })) return;
+
+    const target = new media.BufferTarget();
+    const output = new media.Output({ format: new media.Mp4OutputFormat(), target });
+    let hasFrames = false;
+    const source = new media.MediaStreamVideoTrackSource(session.stream.getVideoTracks()[0], {
+        codec: 'avc', ...encoding,
+        onEncodedPacket() { hasFrames = true; },
+    });
+    // Capture already limits the frame rate. Keep the stream's timestamps so nearby frames stay distinct.
+    output.addVideoTrack(source);
+    source.errorPromise.catch(error => {
+        if (recording === session) stopRecording(error);
+        else session.error = error;
+    });
+    await output.start();
+    session.bitrateMode = 'Constant bitrate';
+    session.encoderTarget = bitrate;
+    session.finish = async failed => {
+        if (failed) {
+            await output.cancel();
+            return;
+        }
+        await output.finalize();
+        if (hasFrames) return new Blob([target.buffer], { type: 'video/mp4' });
+    };
+}
+
+function startMediaRecorder(session) {
+    const recorder = new MediaRecorder(session.stream, { mimeType: mp4Type, videoBitsPerSecond: session.bitrate });
+    const chunks = [];
+    recorder.addEventListener('dataavailable', event => {
+        if (event.data.size > 0) chunks.push(event.data);
+    });
+    recorder.addEventListener('error', event => {
+        session.error = event.error || new Error('The browser could not encode this MP4.');
+    });
+    const finished = new Promise(resolve => {
+        recorder.addEventListener('stop', () => {
+            const mime = recorder.mimeType.split(';', 1)[0];
+            resolve(new Blob(chunks, { type: mime }));
+            if (recording === session) stopRecording();
+        }, { once: true });
+    });
+    session.finish = () => {
+        if (recorder.state !== 'inactive') recorder.stop();
+        return finished;
+    };
+    recorder.start();
+    session.bitrateMode = 'MediaRecorder';
+    session.encoderTarget = recorder.videoBitsPerSecond;
+}
+
+async function measureFileBitrate(clip) {
+    let input;
+    try {
+        const { Input, BlobSource, MP4 } = await loadMediaLibrary();
+        input = new Input({ source: new BlobSource(clip), formats: [MP4] });
+        const duration = await input.computeDuration();
+        if (Number.isFinite(duration) && duration > 0) return clip.size * 8 / duration;
+    } catch {
+        // Keep a valid download available if the browser's MP4 cannot be measured.
+    } finally {
+        input?.dispose();
+    }
+}
+
+async function stopRecording(error) {
+    const session = recording;
+    if (!session || session.stopping) return;
+    session.stopping = true;
+    clearTimeout(session.leadInTimer);
+    clearInterval(session.clock);
+    updateRecordingTime(session);
+    Module.ccall('record_preview', null, ['number'], [0]);
     showRecordStatus('Finalizing MP4…');
     updateControls();
+    try {
+        const clip = await session.finish(Boolean(error));
+        if (error || session.error) throw error || session.error;
+        if (clip?.type !== 'video/mp4' || !clip.size) {
+            throw new Error('No MP4 frames were recorded. Try recording for longer.');
+        }
+        if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+        downloadUrl = URL.createObjectURL(clip);
+        download.href = downloadUrl;
+        download.hidden = false;
+        showEncoderTarget(session, await measureFileBitrate(clip));
+        showRecordStatus('Recording ready to download.');
+    } catch (error) {
+        showRecordStatus(error.message, true);
+    } finally {
+        for (const track of session.stream.getTracks()) track.stop();
+        recording = null;
+        recordButton.textContent = 'Start recording';
+        if (ready && session.leadIn) setPaused(session.wasPaused);
+        updateControls();
+    }
 }
 
 async function startRecording() {
-    if (!ready || applying || preparingRecording || recording || !mp4Type) return;
+    if (!ready || applying || preparingRecording || recording || !canRecord) return;
     if (!frameRate.reportValidity() || !videoBitrate.reportValidity()) return;
     const fps = frameRate.valueAsNumber;
-    const videoBitsPerSecond = videoBitrate.valueAsNumber * 1_000_000;
-    const wasPaused = paused;
+    const session = {
+        bitrate: videoBitrate.valueAsNumber * 1_000_000, wasPaused: paused,
+        width: canvas.width, height: canvas.height, leadIn: true,
+    };
     preparingRecording = true;
     showRecordStatus('Starting MP4…');
     byId('record-target').textContent = '';
+    if (recordTime) recordTime.hidden = true;
     updateControls();
-    let stream;
     try {
         setPaused(true);
         Module.ccall('clear_and_restart_preview');
         await rewindVideo(Module.activeVideo?.video);
         if (!ready) return;
-        stream = canvas.captureStream(fps);
-        const recorder = new MediaRecorder(stream, { mimeType: mp4Type, videoBitsPerSecond });
-        const session = { recorder, chunks: [], failed: false, leadIn: true, leadInTimer: null };
-        recorder.addEventListener('start', () => {
-            showEncoderTarget(videoBitsPerSecond, recorder.videoBitsPerSecond);
-            // Give the recorder time to capture the cleared canvas before scrolling.
-            session.leadInTimer = setTimeout(() => {
-                if (recording !== session || recorder.state !== 'recording') return;
-                session.leadIn = false;
-                setPaused(false);
-                showRecordStatus('Recording…');
-                updateControls();
-            }, Math.max(100, 1000 / fps));
-        }, { once: true });
-        recorder.addEventListener('dataavailable', event => {
-            if (event.data.size > 0) session.chunks.push(event.data);
-        });
-        recorder.addEventListener('error', event => {
-            session.failed = true;
-            showRecordStatus(event.error?.message || 'The browser could not encode this MP4.', true);
-        });
-        recorder.addEventListener('stop', () => {
-            clearTimeout(session.leadInTimer);
-            for (const track of stream.getTracks()) track.stop();
-            Module.ccall('record_preview', null, ['number'], [0]);
-            recording = null;
-            recordButton.textContent = 'Start recording';
-            if (ready && session.leadIn) setPaused(wasPaused);
-            if (!session.failed) {
-                const mime = recorder.mimeType.split(';', 1)[0];
-                const clip = new Blob(session.chunks, { type: mime });
-                if (mime !== 'video/mp4' || !clip.size) {
-                    showRecordStatus('No MP4 frames were recorded. Try recording for longer.', true);
-                } else {
-                    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
-                    downloadUrl = URL.createObjectURL(clip);
-                    download.href = downloadUrl;
-                    download.hidden = false;
-                    showRecordStatus('Recording ready to download.');
-                }
-            }
-            updateControls();
-        }, { once: true });
-        recorder.start();
-        recording = session;
+        session.stream = canvas.captureStream(fps);
+        session.stream.getVideoTracks()[0].contentHint = 'detail';
+        try {
+            await startWebCodecs(session);
+        } catch (error) {
+            if (!mp4Type) throw error;
+            console.warn('Could not start constant-bitrate MP4 encoding.', error);
+        }
+        if (!ready) return;
+        if (!session.finish) {
+            if (!mp4Type) throw new Error('This browser does not support MP4 encoding at these settings.');
+            startMediaRecorder(session);
+        }
+        if (session.error) throw session.error;
         Module.ccall('record_preview', null, ['number'], [1]);
+        recording = session;
+        session.startedAt = performance.now();
+        if (recordTime) {
+            updateRecordingTime(session);
+            recordTime.hidden = false;
+            session.clock = setInterval(() => updateRecordingTime(session), 200);
+        }
+        showEncoderTarget(session);
         recordButton.textContent = 'Stop recording';
+        // Give the recorder time to capture the cleared canvas before scrolling.
+        session.leadInTimer = setTimeout(() => {
+            session.leadIn = false;
+            setPaused(false);
+            showRecordStatus('Recording…');
+            updateControls();
+        }, Math.max(100, 1000 / fps));
     } catch (error) {
-        if (stream) for (const track of stream.getTracks()) track.stop();
-        if (ready) setPaused(wasPaused);
+        if (ready) setPaused(session.wasPaused);
         showRecordStatus(`Could not start MP4 recording. ${error.message}`, true);
     } finally {
+        if (recording !== session && session.stream) {
+            try {
+                await session.finish?.(true);
+            } catch (error) {
+                console.warn('Could not cancel MP4 recording.', error);
+            }
+            for (const track of session.stream.getTracks()) track.stop();
+        }
         preparingRecording = false;
         updateControls();
     }
@@ -302,7 +421,7 @@ recordButton.addEventListener('click', () => {
     if (recording) stopRecording();
     else startRecording();
 });
-if (!mp4Type) showRecordStatus('This browser cannot record MP4 from the canvas.', true);
+if (!canRecord) showRecordStatus('This browser cannot record MP4 from the canvas.', true);
 
 pause.addEventListener('click', () => setPaused(!paused));
 fullscreen.hidden = !document.fullscreenEnabled;
@@ -325,9 +444,7 @@ canvas.addEventListener('webglcontextlost', () => {
 var Module = {
     canvas,
     locateFile(path) {
-        const url = new URL(path, bundleUrl);
-        if (bundleVersion) url.searchParams.set('v', bundleVersion);
-        return url.href;
+        return bundleFile(path);
     },
     textMapReady() {
         ready = true;
